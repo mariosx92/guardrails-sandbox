@@ -36,7 +36,8 @@ jobs:
       RUN_ID: ${{ github.run_id }}
     steps:
       - name: Gate passed
-        run: echo "gate passed for issue #$ISSUE (stub, no LLM)" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          echo "gate passed for issue #$ISSUE (stub, no LLM)" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Mint sbx writer installation token
         id: app
