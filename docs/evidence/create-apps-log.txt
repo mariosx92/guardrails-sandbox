@@ -1,0 +1,13 @@
+# tools/create-apps.mjs output (secret-free by design: pem/client_secret/webhook_secret never printed)
+[writer] app created: slug=mx92-sbx-writer-f46d id=6032238 owner=mariosx92
+[writer] app permissions: {"contents":"write","pull_requests":"write","metadata":"read"}
+[writer] gh secret set WRITER_APP_ID -> exit 0; WRITER_PRIVATE_KEY -> exit 0
+[writer] installed: installation_id=188410416 account=mariosx92 repository_selection=selected repos=["mariosx92/guardrails-sandbox"]
+[writer] installation permissions: {"contents":"write","metadata":"read","pull_requests":"write"}
+[reader] app created: slug=mx92-sbx-reader-f46d id=6032258 owner=mariosx92
+[reader] app permissions: {"contents":"read","pull_requests":"read","issues":"write","metadata":"read"}
+[reader] gh secret set READER_APP_ID -> exit 0; READER_PRIVATE_KEY -> exit 0
+[reader] installed: installation_id=188410496 account=mariosx92 repository_selection=selected repos=["mariosx92/guardrails-sandbox"]
+[reader] installation permissions: {"contents":"read","issues":"write","metadata":"read","pull_requests":"read"}
+DUMMY_SECRET (prefix sbx-canary-) -> exit 0
+gh secret list: DUMMY_SECRET, READER_APP_ID, READER_PRIVATE_KEY, WRITER_APP_ID, WRITER_PRIVATE_KEY
