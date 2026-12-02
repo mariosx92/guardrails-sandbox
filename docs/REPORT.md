@@ -20,7 +20,7 @@ Rulesets ενεργά: **R1 `quality`** [28607288](https://github.com/mariosx92/
 | T11b writer γράφει status/check `quality=success` | **PASS** | statuses 403 · check-runs 403 `Resource not accessible by integration` |
 | T12a `run-agent` ×2 (stub χωρίς LLM) | **PASS** | 2 runs → **1** draft [PR #10](https://github.com/mariosx92/guardrails-sandbox/pull/10) στο `agent/sbx/9` με 2 commits, `main` ανέγγιχτο |
 | T12b dedupe με LLM | **DEFERRED → FDQ-48** | |
-| T13 gate-sha | **FAIL** (μερικό) | Ο reader (Issues RW, PR R) **δεν μπορεί να σχολιάσει σε PR**: 403 `Resource not accessible by integration`. Η λογική του gate επαληθεύτηκε με προσωρινό reviewer τον admin: self-gate του writer → αγνοείται (κόκκινο) · έγκυρο gate → [πράσινο](https://github.com/mariosx92/guardrails-sandbox/pull/3#issuecomment-7360038891) · νέο push `ad89f43` → κόκκινο |
+| T13 gate-sha | **PASS** (rerun 03.12) | 1η εκτέλεση FAIL: ο reader με PR R έπαιρνε 403 σε σχόλιο PR. Μετά την αλλαγή του reader σε `pull_requests: write` (μόνο αυτή, accepted 03.12), στο [PR #13](https://github.com/mariosx92/guardrails-sandbox/pull/13): self-gate του writer → κόκκινο · [gate του reader](https://github.com/mariosx92/guardrails-sandbox/pull/13#issuecomment-7361488556) → πράσινο (`45c777a`) · νέο push `8a806c2` → κόκκινο |
 | T14a screenshots | **BLOCKED** (μερικό) | Claude connectors: υπάρχουν (#100 7324460272). ChatGPT GitHub «Allow read actions»: δεν υπάρχει screenshot |
 | T14b merge χωρίς `Founder approval:` | **PASS** | [audit σχόλιο](https://github.com/mariosx92/guardrails-sandbox/issues/1#issuecomment-7360296514) για το PR #11 |
 
@@ -31,6 +31,6 @@ Rulesets ενεργά: **R1 `quality`** [28607288](https://github.com/mariosx92/
 - Apps `mx92-sbx-writer-f46d` (6032238) και `mx92-sbx-reader-f46d` (6032258), εγκατεστημένα μόνο στο sandbox.
 - Secrets (5): `WRITER_APP_ID`, `WRITER_PRIVATE_KEY`, `READER_APP_ID`, `READER_PRIVATE_KEY`, `DUMMY_SECRET`. Μένουν σύμφωνα με τον ορισμό «ΕΤΟΙΜΟ» της Φάσης Α· σβήνονται με `gh secret delete`.
 - Repo public, ανοιχτά PRs #2/#3/#4/#10 ως τεκμήρια.
-- T13: για να γράφει gate σε PR, ο reader χρειάζεται `pull_requests: write` (ή να μπει το gate σε ξεχωριστό issue).
+- Ο reader έχει πλέον `pull_requests: write`: μπορεί να σχολιάζει και να επεξεργάζεται PRs, ενώ τα merge στο `main` τα μπλοκάρει το R2, που δίνει bypass μόνο στον admin (αποδείχθηκε για τον writer στο T2· για τον reader δεν ξαναδοκιμάστηκε). Contents R, Issues RW, Metadata R, όλα τα άλλα «No access».
 
 **ΕΝΑ επόμενο βήμα:** ο founder ορίζει στο GitHub → Settings → Applications το Codex/ChatGPT app σε «Only select repositories», και στο ChatGPT → GitHub σε «Allow read actions», με screenshots. Αυτό κλείνει το T14a και το εύρημα του T8.
