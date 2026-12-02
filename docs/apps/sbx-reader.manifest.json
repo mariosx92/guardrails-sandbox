@@ -1,0 +1,14 @@
+{
+  "name": "sbx-reader",
+  "url": "https://github.com/mariosx92/guardrails-sandbox",
+  "description": "Sandbox reader/reviewer identity for permission tests (dummy repo).",
+  "public": false,
+  "hook_attributes": { "url": "https://example.invalid/no-webhook", "active": false },
+  "default_permissions": {
+    "contents": "read",
+    "pull_requests": "read",
+    "issues": "write",
+    "metadata": "read"
+  },
+  "default_events": []
+}
