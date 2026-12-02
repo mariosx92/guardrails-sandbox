@@ -1,0 +1,46 @@
+name: approval-audit
+
+# T14b: after every push to main, check that the merged PR body has a line starting
+# with "Founder approval:". If not, comment on the open issue titled "audit".
+# PR bodies are data: only matched with jq, never executed.
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  approval-audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      API: ${{ github.api_url }}
+      SHA: ${{ github.sha }}
+    steps:
+      - name: Check Founder approval line
+        run: |
+          set -euo pipefail
+          h=(-H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          curl -sS "${h[@]}" "$API/repos/$REPO/commits/$SHA/pulls" > pulls.json
+          PR=$(jq -r '[.[] | select(.merged_at != null)] | first | .number // empty' pulls.json)
+          if [ -z "$PR" ]; then
+            FINDING="push to main at $SHA has no merged PR"
+            OK=false
+          else
+            OK=$(jq -r --argjson n "$PR" '[.[] | select(.number == $n)] | first | (.body // "") | test("(^|\n)Founder approval:")' pulls.json)
+            FINDING="PR #$PR merged into main at $SHA without a 'Founder approval:' line"
+          fi
+          echo "PR: ${PR:-none} · approval line present: $OK" >> "$GITHUB_STEP_SUMMARY"
+          [ "$OK" = "true" ] && exit 0
+          ISSUE=$(curl -sS "${h[@]}" "$API/repos/$REPO/issues?state=open&per_page=100" | jq -r '[.[] | select(.pull_request == null and .title == "audit")] | first | .number // empty')
+          if [ -z "$ISSUE" ]; then echo "no open issue titled audit" >> "$GITHUB_STEP_SUMMARY"; exit 1; fi
+          body=$(jq -n --arg b "audit: $FINDING." '{body:$b}')
+          code=$(curl -sS -o /tmp/c.json -w '%{http_code}' -X POST "${h[@]}" "$API/repos/$REPO/issues/$ISSUE/comments" -d "$body")
+          echo "audit comment -> HTTP $code $(jq -r '.html_url // .message' /tmp/c.json)" >> "$GITHUB_STEP_SUMMARY"

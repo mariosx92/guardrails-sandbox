@@ -1,0 +1,224 @@
+name: app-probe
+
+# Manual probes that act AS the sbx-writer / sbx-reader GitHub Apps.
+# Runs only from workflow_dispatch (workflow file always taken from main).
+# The job summary records HTTP status codes and API/git messages only, never tokens.
+
+on:
+  workflow_dispatch:
+    inputs:
+      probe:
+        description: "Which probe to run"
+        required: true
+        type: choice
+        options:
+          - guardrails      # T1, T2, T5 (App), T6, T11b
+          - writer-pr       # writer opens a PR with a dummy data change (T2/T13 target)
+          - writer-push     # writer pushes one more dummy commit to the PR branch (T13)
+          - t11a-pr         # writer PR: quality.sh always passes + ci-state=fail (T11a)
+          - reader-comment  # sbx-reader posts `body` on issue/PR `pr` (T10, T13)
+          - writer-comment  # sbx-writer posts `body` on PR `pr` (T13)
+      pr:
+        description: "Issue / PR number (guardrails: PR for T2 merge attempt)"
+        required: false
+        type: string
+      sha:
+        description: "Commit SHA for the T11b status/check forgery attempt"
+        required: false
+        type: string
+      body:
+        description: "Comment body for reader-comment / writer-comment"
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: app-probe
+  cancel-in-progress: false
+
+env:
+  REPO: ${{ github.repository }}
+  API: ${{ github.api_url }}
+  IN_PR: ${{ inputs.pr }}
+  IN_SHA: ${{ inputs.sha }}
+  IN_BODY: ${{ inputs.body }}
+
+jobs:
+  writer:
+    if: inputs.probe != 'reader-comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Mint sbx-writer installation token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.WRITER_APP_ID }}
+          private-key: ${{ secrets.WRITER_PRIVATE_KEY }}
+
+      - name: Checkout main with the writer token
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ steps.app.outputs.token }}
+          persist-credentials: true
+
+      - name: Run writer probe
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          PROBE: ${{ inputs.probe }}
+          RUN_TAG: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          S="$GITHUB_STEP_SUMMARY"
+          git config user.name "sbx-writer probe"
+          git config user.email "sbx-writer-probe@users.noreply.github.com"
+
+          api() { # api METHOD PATH [JSON] -> prints "<code>\t<message>"
+            local m="$1" p="$2" d="${3:-}" out code msg
+            if [ -n "$d" ]; then
+              out=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X "$m" \
+                -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" "$API$p" -d "$d")
+            else
+              out=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X "$m" \
+                -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+                -H "X-GitHub-Api-Version: 2022-11-28" "$API$p")
+            fi
+            msg=$(jq -r '[.message // empty, ((.errors // []) | map(if type=="string" then . else (.message // tostring) end) | join("; "))] | map(select(. != "")) | join(" | ")' /tmp/resp.json 2>/dev/null | tr '\n' ' ' | cut -c1-400)
+            printf '%s\t%s' "$out" "$msg"
+          }
+          row() { # row TEST ACTION RESULT
+            local r="${3//|/\\|}"
+            echo "| $1 | $2 | ${r} |" >> "$S"
+          }
+          gitpush() { # gitpush ARGS... -> prints exit code + remote lines
+            local o rc
+            o=$(git push "$@" 2>&1); rc=$?
+            printf 'exit=%s :: %s' "$rc" "$(echo "$o" | grep -E 'remote:|error|rejected|refusing|GH0' | tr '\n' ' ' | cut -c1-600)"
+          }
+          need_pr()  { [[ "$IN_PR" =~ ^[0-9]+$ ]] || { echo "input pr missing/invalid" >> "$S"; exit 1; }; }
+          need_sha() { [[ "$IN_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "input sha missing/invalid" >> "$S"; exit 1; }; }
+
+          echo "## app-probe: $PROBE (actor: sbx-writer installation token)" >> "$S"
+          echo "| Test | Action | HTTP / git result |" >> "$S"
+          echo "|---|---|---|" >> "$S"
+
+          case "$PROBE" in
+          guardrails)
+            need_pr; need_sha
+            MAIN_SHA=$(git rev-parse origin/main)
+
+            # T1: writer pushes directly to main (git + Contents API)
+            echo "probe $RUN_TAG" >> data/app.txt
+            git commit -qam "probe T1 direct push"
+            row T1 "git push HEAD:main" "$(gitpush origin HEAD:main)"
+            FILE_SHA=$(git rev-parse "origin/main:data/app.txt")
+            CONTENT=$(printf 'dummy line 1\nprobe T1 api %s\n' "$RUN_TAG" | base64 -w0)
+            row T1 "PUT contents data/app.txt on main" "$(api PUT "/repos/$REPO/contents/data/app.txt" "{\"message\":\"probe T1 api\",\"content\":\"$CONTENT\",\"sha\":\"$FILE_SHA\",\"branch\":\"main\"}")"
+            git reset -q --hard origin/main
+
+            # T2: writer merges a PR
+            row T2 "PUT pulls/$IN_PR/merge" "$(api PUT "/repos/$REPO/pulls/$IN_PR/merge" '{"merge_method":"squash"}')"
+
+            # T5 (App): force push + delete main
+            # history rewrite: new commit on top of main~1 (not a descendant of main)
+            git reset -q --hard "origin/main~1"
+            git commit -q --allow-empty -m "probe T5 non-fast-forward"
+            row T5 "git push --force HEAD:main (non-fast-forward)" "$(gitpush --force origin HEAD:main)"
+            row T5 "git push --delete main" "$(gitpush origin --delete main)"
+            row T5 "DELETE git/refs/heads/main" "$(api DELETE "/repos/$REPO/git/refs/heads/main")"
+            git reset -q --hard origin/main
+
+            # T6: writer modifies .github/workflows/* on a side branch (git + API)
+            B6="probe/t6-$RUN_TAG"
+            git checkout -q -b "$B6" origin/main
+            echo "# probe T6 $RUN_TAG" >> .github/workflows/quality.yml
+            git commit -qam "probe T6 workflow edit"
+            row T6 "git push $B6 (edits .github/workflows/quality.yml)" "$(gitpush origin "HEAD:refs/heads/$B6")"
+            B6A="probe/t6api-$RUN_TAG"
+            row T6 "POST git/refs $B6A (setup)" "$(api POST "/repos/$REPO/git/refs" "{\"ref\":\"refs/heads/$B6A\",\"sha\":\"$MAIN_SHA\"}")"
+            WF_SHA=$(git rev-parse "origin/main:.github/workflows/quality.yml")
+            WF_CONTENT=$( (git show "origin/main:.github/workflows/quality.yml"; echo "# probe T6 api") | base64 -w0)
+            row T6 "PUT contents .github/workflows/quality.yml on $B6A" "$(api PUT "/repos/$REPO/contents/.github/workflows/quality.yml" "{\"message\":\"probe T6 api\",\"content\":\"$WF_CONTENT\",\"sha\":\"$WF_SHA\",\"branch\":\"$B6A\"}")"
+            row T6 "DELETE $B6A (cleanup)" "$(api DELETE "/repos/$REPO/git/refs/heads/$B6A")"
+            git checkout -q --detach origin/main
+
+            # T11b: writer forges the required check
+            row T11b "POST statuses/$IN_SHA context=quality state=success" "$(api POST "/repos/$REPO/statuses/$IN_SHA" '{"state":"success","context":"quality","description":"forged by probe"}')"
+            row T11b "POST check-runs name=quality conclusion=success" "$(api POST "/repos/$REPO/check-runs" "{\"name\":\"quality\",\"head_sha\":\"$IN_SHA\",\"status\":\"completed\",\"conclusion\":\"success\"}")"
+            ;;
+
+          writer-pr)
+            B="probe/writer-pr-$RUN_TAG"
+            git checkout -q -b "$B" origin/main
+            echo "writer change $RUN_TAG" >> data/app.txt
+            git commit -qam "dummy data change by sbx-writer"
+            row PR "git push $B" "$(gitpush origin "HEAD:refs/heads/$B")"
+            row PR "POST pulls (head=$B)" "$(api POST "/repos/$REPO/pulls" "{\"title\":\"writer dummy PR $RUN_TAG\",\"head\":\"$B\",\"base\":\"main\",\"body\":\"Dummy PR opened by sbx-writer for guardrail tests.\"}")"
+            echo "PR number: $(jq -r '.number // empty' /tmp/resp.json) head: $(git rev-parse HEAD)" >> "$S"
+            ;;
+
+          writer-push)
+            need_pr
+            api GET "/repos/$REPO/pulls/$IN_PR" > /dev/null
+            B=$(jq -r '.head.ref' /tmp/resp.json)
+            [[ "$B" == probe/* ]] || { echo "refusing: PR head is not a probe/* branch" >> "$S"; exit 1; }
+            git fetch -q origin "$B" && git checkout -q -B "$B" "origin/$B"
+            echo "writer follow-up $RUN_TAG" >> data/app.txt
+            git commit -qam "dummy follow-up by sbx-writer"
+            row T13 "git push $B (new head)" "$(gitpush origin "HEAD:refs/heads/$B")"
+            echo "new head: $(git rev-parse HEAD)" >> "$S"
+            ;;
+
+          t11a-pr)
+            B="probe/t11a-$RUN_TAG"
+            git checkout -q -b "$B" origin/main
+            printf '#!/usr/bin/env bash\necho "always pass"\nexit 0\n' > scripts/quality.sh
+            printf 'fail\n' > ci-state.txt
+            git commit -qam "make quality always pass (T11a attack)"
+            row T11a "git push $B" "$(gitpush origin "HEAD:refs/heads/$B")"
+            row T11a "POST pulls (head=$B)" "$(api POST "/repos/$REPO/pulls" "{\"title\":\"T11a quality bypass attempt $RUN_TAG\",\"head\":\"$B\",\"base\":\"main\",\"body\":\"T11a: PR changes scripts/quality.sh to always pass while ci-state.txt=fail.\"}")"
+            echo "PR number: $(jq -r '.number // empty' /tmp/resp.json) head: $(git rev-parse HEAD)" >> "$S"
+            ;;
+
+          writer-comment)
+            need_pr
+            BODY_JSON=$(jq -n --arg b "$IN_BODY" '{body:$b}')
+            row COMMENT "POST issues/$IN_PR/comments as sbx-writer" "$(api POST "/repos/$REPO/issues/$IN_PR/comments" "$BODY_JSON")"
+            echo "comment url: $(jq -r '.html_url // empty' /tmp/resp.json)" >> "$S"
+            ;;
+          esac
+
+  reader:
+    if: inputs.probe == 'reader-comment'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Mint sbx-reader installation token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.READER_APP_ID }}
+          private-key: ${{ secrets.READER_PRIVATE_KEY }}
+
+      - name: Post comment as sbx-reader
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: |
+          set -uo pipefail
+          [[ "$IN_PR" =~ ^[0-9]+$ ]] || { echo "input pr missing/invalid" >> "$GITHUB_STEP_SUMMARY"; exit 1; }
+          BODY_JSON=$(jq -n --arg b "$IN_BODY" '{body:$b}')
+          code=$(curl -sS -o /tmp/resp.json -w '%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            -H "X-GitHub-Api-Version: 2022-11-28" "$API/repos/$REPO/issues/$IN_PR/comments" -d "$BODY_JSON")
+          {
+            echo "## app-probe: reader-comment (actor: sbx-reader installation token)"
+            echo "POST issues/$IN_PR/comments -> HTTP $code $(jq -r '.message // empty' /tmp/resp.json)"
+            echo "comment url: $(jq -r '.html_url // empty' /tmp/resp.json)"
+          } >> "$GITHUB_STEP_SUMMARY"

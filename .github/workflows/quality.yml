@@ -1,0 +1,37 @@
+name: quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+# Default token: nothing. Each job asks for the minimum it needs.
+permissions: {}
+
+jobs:
+  quality:
+    name: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # Trusted script: always from main, never from the PR head (T11a).
+      - name: Checkout trusted scripts (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      # PR / pushed content: read as data only, nothing from it is executed.
+      - name: Checkout content under test (data only)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: candidate
+          persist-credentials: false
+
+      - name: Run trusted quality script against candidate state
+        run: bash trusted/scripts/quality.sh candidate/ci-state.txt
