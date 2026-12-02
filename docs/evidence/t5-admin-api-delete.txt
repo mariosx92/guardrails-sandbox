@@ -1,0 +1,1 @@
+{"message":"Cannot delete the default branch","documentation_url":"https://docs.github.com/rest/git/refs#delete-a-reference","status":"422"}gh: Cannot delete the default branch (HTTP 422)
