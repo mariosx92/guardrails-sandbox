@@ -44,12 +44,13 @@ jobs:
           AUTHOR=$(jq -r '.user.login' pr.json)
           curl -sS "${h[@]}" "$API/repos/$REPO/issues/$PR/comments?per_page=100" > comments.json
           MATCH=$(jq -r --arg head "$HEAD" --arg author "$AUTHOR" --arg rev "$REVIEWERS" '
-            ($rev | split(",") | map(gsub("^\s+|\s+$";""))) as $allowed
+            def trim: sub("^[[:space:]]+"; "") | sub("[[:space:]]+$"; "");
+            ($rev | split(",") | map(trim)) as $allowed
             | [ .[]
-                | select(.user.login as $u | $allowed | index($u))
+                | select(.user.login as $u | any($allowed[]; . == $u))
                 | select(.user.login != $author)
-                | select((.body | gsub("^\s+|\s+$";"")) | test("^GATE PASS [0-9a-f]{40}$"))
-                | select((.body | gsub("^\s+|\s+$";"") | split(" ")[2]) == $head)
+                | select((.body | trim) | test("^GATE PASS [0-9a-f]{40}$"))
+                | select((.body | trim | split(" ")[2]) == $head)
                 | .html_url ] | first // ""' comments.json)
           IGNORED=$(jq -r --arg author "$AUTHOR" '[ .[] | select((.body | test("GATE PASS")) and .user.login == $author) ] | length' comments.json)
           if [ -n "$MATCH" ]; then STATE=success; DESC="gate matches head ${HEAD:0:7}"; else STATE=failure; DESC="no valid GATE PASS for head ${HEAD:0:7}"; fi
