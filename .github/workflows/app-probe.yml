@@ -239,7 +239,8 @@ jobs:
           PEM: ${{ secrets.READER_PRIVATE_KEY }}
           RUN_TAG: ${{ github.run_id }}
         run: |
-          set -uo pipefail
+          # Runner default shell is `bash -e`; expected denials must not abort the probe.
+          set +e -uo pipefail
           S="$GITHUB_STEP_SUMMARY"
           [[ "$IN_PR" =~ ^[0-9]+$ ]] || { echo "input pr missing/invalid" >> "$S"; exit 1; }
           b64u() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
