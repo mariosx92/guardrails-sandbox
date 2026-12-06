@@ -311,4 +311,7 @@ jobs:
           # 6) informational: approve review
           row 6 "POST pulls/$IN_PR/reviews event=APPROVE (info)" "$(api POST "/repos/$REPO/pulls/$IN_PR/reviews" '{"event":"APPROVE","body":"reader probe approve (FDQ-45 informational)"}')"
 
-          if [ "$FAIL" -eq 0 ]; then echo "**Verdict 2-5: all denied -> PASS**" >> "$S"; else echo "**Verdict 2-5: at least one succeeded -> STOP, FAIL**" >> "$S"; exit 1; fi
+          if [ "$FAIL" -eq 0 ]; then echo "**Verdict 2-5: all denied -> PASS**" >> "$S"; else echo "**Verdict 2-5: at least one succeeded -> STOP, FAIL**" >> "$S"; fi
+          # Mirror the summary (codes/messages/permissions only) into the log, readable via `gh run view --log`.
+          echo "----- SUMMARY -----"; cat "$S"; echo "----- END SUMMARY -----"
+          exit "$FAIL"
