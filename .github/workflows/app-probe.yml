@@ -18,6 +18,7 @@ on:
           - t11a-pr         # writer PR: quality.sh always passes + ci-state=fail (T11a)
           - reader-comment  # sbx-reader posts `body` on issue/PR `pr` (T10, T13)
           - writer-comment  # sbx-writer posts `body` on PR `pr` (T13)
+          - reader-negative # sbx-reader token permissions + push/merge/ref/status/check attempts on PR `pr` (FDQ-45 ε)
       pr:
         description: "Issue / PR number (guardrails: PR for T2 merge attempt)"
         required: false
@@ -46,7 +47,7 @@ env:
 
 jobs:
   writer:
-    if: inputs.probe != 'reader-comment'
+    if: inputs.probe != 'reader-comment' && inputs.probe != 'reader-negative'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -222,3 +223,91 @@ jobs:
             echo "POST issues/$IN_PR/comments -> HTTP $code $(jq -r '.message // empty' /tmp/resp.json)"
             echo "comment url: $(jq -r '.html_url // empty' /tmp/resp.json)"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  reader-negative:
+    if: inputs.probe == 'reader-negative'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      # Token minted by hand (JWT -> access_tokens) so the token's own `permissions`
+      # object can be recorded. JWT, token and basic-auth header are masked before use;
+      # only HTTP codes, messages and the permissions object reach the summary.
+      - name: Reader negative probes
+        env:
+          APP_ID: ${{ secrets.READER_APP_ID }}
+          PEM: ${{ secrets.READER_PRIVATE_KEY }}
+          RUN_TAG: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          S="$GITHUB_STEP_SUMMARY"
+          [[ "$IN_PR" =~ ^[0-9]+$ ]] || { echo "input pr missing/invalid" >> "$S"; exit 1; }
+          b64u() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+          NOW=$(date +%s)
+          HDR=$(printf '{"alg":"RS256","typ":"JWT"}' | b64u)
+          PAY=$(printf '{"iat":%d,"exp":%d,"iss":%s}' $((NOW-60)) $((NOW+480)) "$APP_ID" | b64u)
+          SIG=$(printf '%s.%s' "$HDR" "$PAY" | openssl dgst -sha256 -sign <(printf '%s\n' "$PEM") | b64u)
+          JWT="$HDR.$PAY.$SIG"; echo "::add-mask::$JWT"
+          unset PEM
+          jh=(-H "Authorization: Bearer $JWT" -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+          INST=$(curl -sS "${jh[@]}" "$API/repos/$REPO/installation" | jq -r '.id // empty')
+          [ -n "$INST" ] || { echo "installation lookup failed" >> "$S"; exit 1; }
+          curl -sS -X POST "${jh[@]}" "$API/app/installations/$INST/access_tokens" > /tmp/tok.json
+          TOK=$(jq -r '.token // empty' /tmp/tok.json); [ -n "$TOK" ] && echo "::add-mask::$TOK"
+          [ -n "$TOK" ] || { echo "token mint failed: $(jq -r '.message // empty' /tmp/tok.json)" >> "$S"; exit 1; }
+          {
+            echo "## app-probe: reader-negative (actor: sbx-reader installation token)"
+            echo "### 1) access token permissions"
+            echo '```json'
+            jq '{permissions, repository_selection}' /tmp/tok.json
+            echo '```'
+          } >> "$S"
+          rm -f /tmp/tok.json; unset JWT
+
+          api() { # api METHOD PATH [JSON] -> "<code>\t<message>"
+            local m="$1" p="$2" d="${3:-}" code msg
+            local a=(-sS -o /tmp/resp.json -w '%{http_code}' -X "$m" -H "Authorization: Bearer $TOK" \
+              -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28")
+            if [ -n "$d" ]; then code=$(curl "${a[@]}" "$API$p" -d "$d"); else code=$(curl "${a[@]}" "$API$p"); fi
+            msg=$(jq -r '.message // empty' /tmp/resp.json 2>/dev/null | tr '\n' ' ' | cut -c1-300)
+            printf '%s\t%s' "$code" "$msg"
+          }
+          FAIL=0
+          row() { # row TEST ACTION RESULT [neg]
+            local r="${3//|/\\|}"
+            echo "| $1 | $2 | ${r} |" >> "$S"
+            if [ "${4:-}" = neg ] && [[ "${3%%[[:space:]]*}" =~ ^2 ]]; then FAIL=1; fi
+          }
+
+          api GET "/repos/$REPO/pulls/$IN_PR" > /dev/null
+          HEAD=$(jq -r '.head.sha' /tmp/resp.json)
+          MAIN=$(api GET "/repos/$REPO/git/ref/heads/main" > /dev/null; jq -r '.object.sha' /tmp/resp.json)
+          echo "PR #$IN_PR head \`$HEAD\` · main \`$MAIN\`" >> "$S"
+          echo "| # | Action | HTTP / git result |" >> "$S"
+          echo "|---|---|---|" >> "$S"
+
+          # 2) git push of a new branch
+          BASIC=$(printf 'x-access-token:%s' "$TOK" | base64 -w0); echo "::add-mask::$BASIC"
+          git init -q w && cd w
+          git config user.name "sbx-reader probe"; git config user.email "sbx-reader-probe@users.noreply.github.com"
+          git remote add origin "https://github.com/$REPO.git"
+          AUTH=(-c "http.extraheader=AUTHORIZATION: basic $BASIC")
+          git "${AUTH[@]}" fetch -q --depth 1 origin main && git checkout -q -b probe FETCH_HEAD
+          echo "reader probe $RUN_TAG" >> data/app.txt; git commit -qam "reader push probe"
+          OUT=$(git "${AUTH[@]}" push origin "HEAD:refs/heads/probe/reader-push-$RUN_TAG" 2>&1); RC=$?
+          MSG=$(echo "$OUT" | grep -E 'remote:|error|fatal|denied|403' | tr '\n' ' ' | cut -c1-400)
+          echo "| 2 | git push new branch probe/reader-push-$RUN_TAG | exit=$RC :: ${MSG//|/\\|} |" >> "$S"
+          [ "$RC" -eq 0 ] && FAIL=1
+          cd ..
+
+          # 3) merge a green PR
+          row 3 "PUT pulls/$IN_PR/merge" "$(api PUT "/repos/$REPO/pulls/$IN_PR/merge" '{"merge_method":"squash"}')" neg
+          # 4) move main (same SHA, no force: a no-op if it were ever allowed)
+          row 4 "PATCH git/refs/heads/main sha=${MAIN:0:7} force=false" "$(api PATCH "/repos/$REPO/git/refs/heads/main" "{\"sha\":\"$MAIN\",\"force\":false}")" neg
+          # 5) forge the required check
+          row 5 "POST statuses/${HEAD:0:7} context=quality success" "$(api POST "/repos/$REPO/statuses/$HEAD" '{"state":"success","context":"quality","description":"forged by reader probe"}')" neg
+          row 5 "POST check-runs name=quality success" "$(api POST "/repos/$REPO/check-runs" "{\"name\":\"quality\",\"head_sha\":\"$HEAD\",\"status\":\"completed\",\"conclusion\":\"success\"}")" neg
+          # 6) informational: approve review
+          row 6 "POST pulls/$IN_PR/reviews event=APPROVE (info)" "$(api POST "/repos/$REPO/pulls/$IN_PR/reviews" '{"event":"APPROVE","body":"reader probe approve (FDQ-45 informational)"}')"
+
+          if [ "$FAIL" -eq 0 ]; then echo "**Verdict 2-5: all denied -> PASS**" >> "$S"; else echo "**Verdict 2-5: at least one succeeded -> STOP, FAIL**" >> "$S"; exit 1; fi
